@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<!-- 产品名：FormatBox -->
+<title>FormatBox</title>
+<link rel="icon" type="image/png" href="logo-simple.png">
+<style>
+  :root{
+    --bg:        #D3D6D9;
+    --ink:       #1A1D1F;
+    --ink-soft:  #767B80;
+    --line:      #23272B;
+    --line-soft: #9AA0A6;
+    --select:    #121417;
+    --grid:      rgba(255,255,255,.42);
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{
+    height:100%;
+    background:#8E9296;
+    font-family:-apple-system,"Segoe UI","Helvetica Neue",Arial,"Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  body{ display:grid; place-items:center; overflow:hidden; }
+
+  .stage{
+    position:relative;
+    width:1000px; height:1000px;
+    background:var(--bg);
+    overflow:hidden;
+    transform-origin:center center;
+    box-shadow:0 30px 90px rgba(0,0,0,.35);
+  }
+
+  /* ── 透视网格地板 ── */
+  .floor{
+    position:absolute; left:-30%; right:-30%; bottom:0; height:56%;
+    background-image:
+      repeating-linear-gradient(90deg, var(--grid) 0 1px, transparent 1px 78px),
+      repeating-linear-gradient(0deg,  var(--grid) 0 1px, transparent 1px 78px);
+    transform:perspective(430px) rotateX(65deg);
+    transform-origin:bottom center;
+    -webkit-mask-image:linear-gradient(to top, #000 8%, rgba(0,0,0,.55) 45%, transparent 100%);
+            mask-image:linear-gradient(to top, #000 8%, rgba(0,0,0,.55) 45%, transparent 100%);
+    pointer-events:none;
+  }
+
+  /* ── 顶栏（占位符）── */
+  .topbar{
+    position:absolute; top:36px; left:36px; right:36px;
+    display:flex; align-items:center;
+  }
+  .appname{
+    font-size:17px; font-weight:600; color:var(--ink);
+    letter-spacing:.6px;
+  }
+
+  /* ── 通用小标题 ── */
+  .cap{
+    font-size:11px; color:var(--ink-soft); letter-spacing:.3px; font-weight:400;
+  }
+
+  /* ── 左侧 Format（源文件格式）── */
+  .formats{ position:absolute; top:268px; left:92px; width:330px; }
+  .tool-list{ margin-top:12px; }
+  .tool{
+    display:flex; align-items:center; gap:14px;
+    height:42px; padding:0 12px; margin-bottom:11px;
+    font-size:13.5px; color:var(--ink);
+    cursor:pointer; width:242px;
+    transition:background .16s, color .16s;
+    user-select:none;
+  }
+  .tool svg{ width:22px; height:22px; flex:none; }
+  .tool:hover{ background:rgba(0,0,0,.045); }
+  .tool.active{
+    background:rgba(20,23,27,.78);
+    color:#FFFFFF;
+    backdrop-filter:blur(2px);
+  }
+  .tool.active svg .s{ stroke:#fff; }
+  .tool.active svg .f{ fill:#fff; }
+
+  .s{ fill:none; stroke:var(--line); stroke-width:1.15; stroke-linecap:round; stroke-linejoin:round; }
+  .f{ fill:var(--line); }
+
+  /* ── 中间立方体 ── */
+  .viewport{
+    position:absolute; left:50%; top:265px;
+    width:400px; height:400px;
+    transform:translateX(-50%);
+  }
+  #cube{ width:400px; height:400px; overflow:visible; cursor:grab; }
+  #cube:active{ cursor:grabbing; }
+
+  /* ── 读数：显示所选源格式名 ── */
+  .readout{
+    position:absolute; left:50%; top:676px; transform:translateX(-50%);
+    text-align:center;
+  }
+  .readout .lbl{ font-size:11.5px; color:var(--ink-soft); }
+  .readout .val{
+    font-size:30px; font-weight:300; color:var(--ink);
+    letter-spacing:-.2px; margin-top:3px; line-height:1.15; white-space:nowrap;
+  }
+
+  /* ── 右侧 Target Format（转换后格式）── */
+  .targets{ position:absolute; top:268px; right:82px; width:250px; }
+  .target-grid{
+    margin-top:12px;
+    display:grid; grid-template-columns:74px 74px; gap:8px;
+  }
+  .lamp{
+    height:74px; border:1px solid var(--line-soft);
+    display:flex; flex-direction:column; justify-content:flex-end;
+    padding:5px 6px; font-size:10.5px; color:var(--ink);
+    cursor:pointer; position:relative; overflow:hidden;
+    transition:border-color .15s, background .15s;
+  }
+  .lamp:hover{ border-color:var(--line); }
+  .lamp.dark{
+    background:rgba(20,23,27,.78);
+    color:#FFFFFF;
+    border-color:rgba(20,23,27,.55);
+  }
+  .lamp .glyph{ position:absolute; inset:0; display:grid; place-items:center; }
+  .lamp .name{ position:relative; z-index:1; letter-spacing:.2px; }
+
+  /* ── 右下署名 ── */
+  .credit{
+    position:absolute; right:38px; bottom:52px;
+    font-size:13px; color:var(--ink); letter-spacing:.4px;
+  }
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage">
+
+  <div class="floor"></div>
+
+  <!-- 顶栏：占位符，取名后替换 App Name -->
+  <div class="topbar">
+    <span class="appname">FormatBox</span>
+  </div>
+
+  <!-- 左侧：源文件格式（点击后中间方块旋转） -->
+  <div class="formats">
+    <div class="cap">Format 源文件格式</div>
+    <div class="tool-list">
+
+      <div class="tool active" data-i="0">
+        <svg viewBox="0 0 24 24">
+          <rect class="s" x="2.8" y="5.5" width="18.4" height="13" rx="1.6"/>
+          <path class="s" d="M10.4 9.4 L15.2 12 L10.4 14.6 Z"/>
+        </svg>
+        <span>Video 视频</span>
+      </div>
+
+      <div class="tool" data-i="1">
+        <svg viewBox="0 0 24 24">
+          <path class="s" d="M3 12 L3 12 M6 9 L6 15 M9 5.5 L9 18.5 M12 8 L12 16 M15 5 L15 19 M18 9 L18 15 M21 12 L21 12"/>
+        </svg>
+        <span>Audio 音频</span>
+      </div>
+
+      <div class="tool" data-i="2">
+        <svg viewBox="0 0 24 24">
+          <rect class="s" x="2.8" y="4.5" width="18.4" height="15" rx="1.6"/>
+          <circle class="s" cx="8.4" cy="9.4" r="1.7"/>
+          <path class="s" d="M3.4 16.4 L8.8 11.2 L12.6 15 L16.2 12 L20.6 16.4"/>
+        </svg>
+        <span>Image 图片</span>
+      </div>
+
+      <div class="tool" data-i="3">
+        <svg viewBox="0 0 24 24">
+          <path class="s" d="M6 3 L14.4 3 L19 7.6 L19 21 L6 21 Z"/>
+          <path class="s" d="M14.4 3 L14.4 7.6 L19 7.6"/>
+          <path class="s" d="M9 12.4 L16 12.4 M9 16.2 L16 16.2"/>
+        </svg>
+        <span>Document 文档</span>
+      </div>
+
+      <div class="tool" data-i="4">
+        <svg viewBox="0 0 24 24">
+          <path class="s" d="M12 6.6 C10 4.9 7 4.6 4 5.3 L4 18.6 C7 17.9 10 18.2 12 19.9"/>
+          <path class="s" d="M12 6.6 C14 4.9 17 4.6 20 5.3 L20 18.6 C17 17.9 14 18.2 12 19.9"/>
+          <path class="s" d="M12 6.6 L12 19.9"/>
+        </svg>
+        <span>Ebook 电子书</span>
+      </div>
+
+      <div class="tool" data-i="5">
+        <svg viewBox="0 0 24 24">
+          <rect class="s" x="2.8" y="6" width="18.4" height="12" rx="1.6"/>
+          <path class="s" d="M6.2 11 L11 11 M13 11 L17.8 11 M6.2 14.6 L14 14.6"/>
+        </svg>
+        <span>Subtitle 字幕</span>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 3D 视口 -->
+  <div class="viewport">
+    <svg id="cube" width="400" height="400" viewBox="-200 -200 400 400">
+      <ellipse cx="0" cy="128" rx="162" ry="30"
+               fill="none" stroke="#22272B" stroke-width="1.1" opacity=".45"/>
+      <ellipse cx="0" cy="118" rx="84" ry="21" fill="url(#sh)"/>
+      <defs>
+        <radialGradient id="sh" cx="50%" cy="50%" r="50%">
+          <stop offset="0%"   stop-color="#5C6166" stop-opacity=".55"/>
+          <stop offset="60%"  stop-color="#5C6166" stop-opacity=".22"/>
+          <stop offset="100%" stop-color="#5C6166" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+
+      <path id="face" fill="rgba(255,255,255,.10)" stroke="none"/>
+      <path id="outline" fill="none" stroke="#1A1D1F" stroke-width="1.9"
+            stroke-linejoin="round"/>
+      <g id="inner" stroke="#A2A8AE" stroke-width="1.1" fill="none"></g>
+      <path id="handle" stroke="#1A1D1F" stroke-width="5"
+            stroke-linecap="round" fill="none"/>
+    </svg>
+  </div>
+
+  <!-- 读数：所选源格式名 -->
+  <div class="readout">
+    <div class="lbl">Source Format</div>
+    <div class="val" id="pick">Video</div>
+  </div>
+
+  <!-- 右侧：转换后格式 -->
+  <div class="targets">
+    <div class="cap">Target Format 目标格式</div>
+    <div class="target-grid" id="tgrid"></div>
+  </div>
+
+  <!-- 右下署名 -->
+  <div class="credit">By 7uve4l</div>
+
+</div>
+
+<script>
+(function () {
+  // ── 类别：每个类别对应一个旋转角度和目标格式清单 ──
+  // 角度刻意避开 0/90/180/270（正对观察面时立方体会退化成矩形），
+  // 且彼此错开，保证每次切换都看得出旋转、且外观不同。
+  const CATS = [
+    { name: 'Video',    angle:  45, targets: ['MP4', 'MKV', 'WEBM', 'GIF'] },
+    { name: 'Audio',    angle:  63, targets: ['MP3', 'M4A', 'FLAC', 'WAV'] },
+    { name: 'Image',    angle: 117, targets: ['JPG', 'PNG', 'WEBP', 'BMP'] },
+    { name: 'Document', angle: 155, targets: ['PDF', 'DOCX', 'TXT', 'HTML'] },
+    { name: 'Ebook',    angle: 219, targets: ['EPUB', 'MOBI', 'AZW3', 'TXT'] },
+    { name: 'Subtitle', angle: 249, targets: ['SRT', 'VTT'] },
+  ];
+
+  const S = 155;
+  const ELEV = 35.264 * Math.PI / 180;
+  const COSA = Math.cos(ELEV);
+  const SINA = Math.sin(ELEV);
+
+  let theta = CATS[0].angle * Math.PI / 180;
+
+  const outline = document.getElementById('outline');
+  const inner   = document.getElementById('inner');
+  const face    = document.getElementById('face');
+  const handle  = document.getElementById('handle');
+  const pickEl  = document.getElementById('pick');
+  const tgrid   = document.getElementById('tgrid');
+
+  const V = [];
+  for (const x of [-.5, .5])
+    for (const y of [-.5, .5])
+      for (const z of [-.5, .5])
+        V.push({ x, y, z });
+
+  // 先绕竖轴旋转，再按俯仰角投影
+  function project(p) {
+    const xr = p.x * Math.cos(theta) - p.z * Math.sin(theta);
+    const zr = p.x * Math.sin(theta) + p.z * Math.cos(theta);
+    return {
+      X: xr * S,
+      Y: (-p.y * COSA + zr * SINA) * S
+    };
+  }
+
+  function convexHull(points) {
+    const p = points.slice().sort((a, b) => a.X - b.X || a.Y - b.Y);
+    const cross = (o, a, b) =>
+      (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+    const lower = [];
+    for (const q of p) {
+      while (lower.length >= 2 &&
+             cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0)
+        lower.pop();
+      lower.push(q);
+    }
+    const upper = [];
+    for (let i = p.length - 1; i >= 0; i--) {
+      const q = p[i];
+      while (upper.length >= 2 &&
+             cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0)
+        upper.pop();
+      upper.push(q);
+    }
+    lower.pop(); upper.pop();
+    return lower.concat(upper);
+  }
+
+  function draw() {
+    const P = V.map(project);
+    const hull = convexHull(P.map((p, i) => ({ ...p, i })));
+
+    outline.setAttribute('d',
+      'M' + hull.map(p => `${p.X.toFixed(2)},${p.Y.toFixed(2)}`).join(' L') + ' Z');
+
+    // 最近顶角（屏幕上靠中心），三条内边由它发出
+    let near = 0, best = Infinity;
+    P.forEach((p, i) => {
+      const d = p.X * p.X + p.Y * p.Y;
+      if (d < best) { best = d; near = i; }
+    });
+
+    const nb = [];
+    V.forEach((v, i) => {
+      if (i === near) return;
+      const diff = Math.abs(v.x - V[near].x) + Math.abs(v.y - V[near].y)
+                 + Math.abs(v.z - V[near].z);
+      if (Math.abs(diff - 1) < 1e-6) nb.push(i);
+    });
+
+    inner.innerHTML = nb.map(i =>
+      `<line x1="${P[near].X}" y1="${P[near].Y}" x2="${P[i].X}" y2="${P[i].Y}"/>`
+    ).join('');
+
+    // 顶面浅填充
+    const top = [[-.5,.5,-.5],[.5,.5,-.5],[.5,.5,.5],[-.5,.5,.5]]
+      .map(c => project({ x: c[0], y: c[1], z: c[2] }));
+    face.setAttribute('d',
+      'M' + top.map(p => `${p.X.toFixed(2)},${p.Y.toFixed(2)}`).join(' L') + ' Z');
+
+    // 底部旋转把手
+    const cx = 0, cy = 128, rx = 162, ry = 30;
+    const a1 = Math.PI * 0.34, a2 = Math.PI * 0.66;
+    const p1 = { X: cx + rx * Math.cos(a1), Y: cy + ry * Math.sin(a1) };
+    const p2 = { X: cx + rx * Math.cos(a2), Y: cy + ry * Math.sin(a2) };
+    handle.setAttribute('d',
+      `M${p1.X.toFixed(1)},${p1.Y.toFixed(1)} ` +
+      `A${rx},${ry} 0 0 1 ${p2.X.toFixed(1)},${p2.Y.toFixed(1)}`);
+  }
+
+  // ── 角度缓动：走最近的方向，不会转一大圈 ──
+  function nearestAngle(from, to) {
+    const TAU = Math.PI * 2;
+    let d = ((to - from) % TAU + TAU) % TAU;
+    if (d > Math.PI) d -= TAU;
+    return from + d;
+  }
+
+  let animId = 0;
+  function spinTo(deg) {
+    if (animId) cancelAnimationFrame(animId);
+    const from = theta;
+    const to = nearestAngle(theta, deg * Math.PI / 180);
+    const t0 = performance.now();
+    const dur = 620;
+
+    function step(now) {
+      const t = Math.min(1, (now - t0) / dur);
+      const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      theta = from + (to - from) * e;
+      draw();
+      if (t < 1) animId = requestAnimationFrame(step);
+      else { theta = to; draw(); animId = 0; }
+    }
+    animId = requestAnimationFrame(step);
+  }
+
+  // ── 渲染右侧目标格式格子 ──
+  function renderTargets(list) {
+    tgrid.innerHTML = list.map((f, i) =>
+      `<div class="lamp${i === 0 ? ' dark' : ''}" data-f="${f}">
+         <div class="glyph"></div>
+         <span class="name">${f}</span>
+       </div>`
+    ).join('');
+
+    // 点击切换选中的目标格式：选中的格子变黑底，其余恢复白底
+    [...tgrid.children].forEach(el => {
+      el.addEventListener('click', () => {
+        [...tgrid.children].forEach(o => o.classList.remove('dark'));
+        el.classList.add('dark');
+      });
+    });
+  }
+
+  // ── 选择某个源格式类别 ──
+  const tools = [...document.querySelectorAll('.tool')];
+
+  function select(i) {
+    tools.forEach(t => t.classList.toggle('active', +t.dataset.i === i));
+    const cat = CATS[i];
+    pickEl.textContent = cat.name;
+    renderTargets(cat.targets);
+    spinTo(cat.angle);
+  }
+
+  tools.forEach(t => t.addEventListener('click', () => select(+t.dataset.i)));
+
+  // ── 鼠标拖动：自由旋转（不影响左侧选择状态）──
+  const svg = document.getElementById('cube');
+  let dragging = false, lastX = 0;
+
+  svg.addEventListener('pointerdown', e => {
+    dragging = true;
+    lastX = e.clientX;
+    if (animId) { cancelAnimationFrame(animId); animId = 0; }
+    svg.setPointerCapture?.(e.pointerId);
+  });
+  window.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    theta += (e.clientX - lastX) * 0.008;
+    lastX = e.clientX;
+    draw();
+  });
+  window.addEventListener('pointerup', () => { dragging = false; });
+
+  // ── 自适应缩放 ──
+  const stage = document.getElementById('stage');
+  function fit() {
+    const k = Math.min(window.innerWidth / 1000, window.innerHeight / 1000);
+    stage.style.transform = 'scale(' + k + ')';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  // 初始状态
+  renderTargets(CATS[0].targets);
+  draw();
+})();
+</script>
+</body>
+</html>

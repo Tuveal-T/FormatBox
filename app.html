@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<!-- FormatBox 主界面：3D 面板整体 UI + 拖入文件 + 方块下方窄条输出 -->
+<title>FormatBox · 本地格式转换器</title>
+<style>
+  :root{
+    --bg:        #D3D6D9;
+    --ink:       #1A1D1F;
+    --ink-soft:  #767B80;
+    --line:      #23272B;
+    --line-soft: #9AA0A6;
+    --select:    #121417;
+    --grid:      rgba(255,255,255,.42);
+
+    /* 全局缩放因子：--s 由脚本按窗口大小算，--u 是"缩放后的 1 像素"。
+       所有尺寸都写成 calc(数值 * var(--u))，于是窗口一变、整体等比同步，
+       不会出现"框变大了字没变"的错位。用真实字号而不是 transform:scale，
+       文字才不会因为位图拉伸而发虚。 */
+    --s: 1;
+    --u: calc(1px * var(--s));
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{
+    height:100%;
+    background:var(--bg);
+    /* Univers 是商业字体（需要授权，不能随程序分发），系统装了就会自动生效。
+       没装时用 Noto Sans SC —— 同为瑞士风格无衬线、字形骨架与 Univers 最接近，
+       且中英文都能覆盖，不会出现"英文一种字体、中文另一种字体"的割裂。 */
+    font-family:"Univers","Univers Next","Helvetica Neue",Helvetica,
+                "Noto Sans SC","Noto Sans","Source Han Sans SC",Arial,
+                "Microsoft YaHei",sans-serif;
+    font-synthesis:none;
+    -webkit-font-smoothing:antialiased;
+    overflow:hidden;
+  }
+  body{ display:flex; flex-direction:column; }
+
+  /* ── 顶栏：拖动区 + 自定义窗口按钮（无系统标题条）── */
+  .topbar{
+    display:flex; align-items:center;
+    padding:0 calc(8 * var(--u));
+    background:var(--bg);
+    flex:none;
+    height:calc(44 * var(--u));
+  }
+  .dragzone{
+    flex:1; display:flex; align-items:center;
+    padding:0 calc(18 * var(--u)); height:100%;
+    user-select:none;
+  }
+  .appname{
+    font-size:calc(17 * var(--u)); font-weight:600; color:var(--ink);
+    letter-spacing:.6px;
+    transform:scaleX(1.05);
+    transform-origin:left center;
+    display:inline-block;
+  }
+  /* 三个按钮用统一尺寸的 SVG 图标：文字符号（— □ ×）字形高度和基线
+     各不相同，一定会大小不一、对不齐；矢量图形才能保证几何一致。 */
+  .wbtn{
+    width:calc(42 * var(--u)); height:100%; flex:none;
+    color:var(--ink-soft);
+    background:transparent; border:none;
+    cursor:pointer; transition:color .15s;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .wbtn svg{
+    width:calc(10 * var(--u)); height:calc(10 * var(--u)); display:block;
+    stroke:currentColor; fill:none;
+    stroke-width:1; stroke-linecap:butt; stroke-linejoin:miter;
+    shape-rendering:geometricPrecision;
+  }
+  .wbtn:hover{ color:var(--ink); }
+  .wclose:hover{ color:var(--ink); }
+
+  /* ── 主区：三栏横向，整体居中；所有尺寸乘 --u 跟着窗口缩放 ── */
+  .main{
+    flex:1; display:flex; min-height:0;
+    justify-content:center;      /* 窗口变宽时整块居中，不贴边 */
+    align-items:stretch;
+  }
+  .formats{
+    width:calc(250 * var(--u)); flex:none;
+    padding:calc(24 * var(--u));
+  }
+  .viewport{
+    flex:0 1 auto; position:relative; min-width:0;
+    background:var(--bg);
+    display:flex; flex-direction:column; align-items:center;
+    justify-content:center;      /* 立方体在可用高度里垂直居中 */
+    overflow:hidden;
+    padding:0 calc(28 * var(--u));
+  }
+  .viewport .floor{
+    position:absolute; left:-30%; right:-30%; bottom:0; height:40%;
+    background-image:
+      repeating-linear-gradient(90deg, var(--grid) 0 1px, transparent 1px 78px),
+      repeating-linear-gradient(0deg,  var(--grid) 0 1px, transparent 1px 78px);
+    transform:perspective(430px) rotateX(65deg);
+    transform-origin:bottom center;
+    -webkit-mask-image:linear-gradient(to top, #000 8%, rgba(0,0,0,.5) 45%, transparent 100%);
+            mask-image:linear-gradient(to top, #000 8%, rgba(0,0,0,.5) 45%, transparent 100%);
+    pointer-events:none;
+  }
+  .cube-wrap{ position:relative; margin-top:calc(12 * var(--u)); }
+  /* 立方体是 SVG 矢量图：宽高由脚本按 --u 算出并与 viewBox 一对一，
+     1 个绘图单位 = 1 个屏幕像素，描边才不会被缩放插值糊掉。 */
+  #cube{ display:block; overflow:visible; cursor:grab; shape-rendering:geometricPrecision; }
+  #cube:active{ cursor:grabbing; }
+  .readout{ position:relative; text-align:center; margin-top:calc(4 * var(--u)); }
+  .readout .lbl{ font-size:calc(11.5 * var(--u)); color:var(--ink-soft); }
+  .readout .val{
+    font-size:calc(28 * var(--u)); font-weight:300; color:var(--ink);
+    letter-spacing:-.2px; margin-top:2px; line-height:1.15; white-space:nowrap;
+  }
+
+  /* ── 方块下方：纯文字区域（文件 / 动作 / 过程输出，无背景无边框）── */
+  .outzone{
+    position:relative;
+    width:calc(470 * var(--u)); margin-top:calc(16 * var(--u));
+    text-align:center;
+    color:var(--ink-soft);
+    font-size:calc(12 * var(--u)); line-height:1.75;
+  }
+  .outzone .row1{ display:flex; align-items:center; justify-content:center; gap:calc(14 * var(--u)); flex-wrap:wrap; }
+  .outzone .hint{ color:var(--ink-soft); }
+  .outzone .link{
+    color:var(--ink); cursor:pointer; text-decoration:none;
+    border-bottom:1px solid rgba(26,29,31,.32);
+    white-space:nowrap;
+  }
+  .outzone .link:hover{ border-bottom-color:var(--ink); }
+  .outzone .link[disabled]{ opacity:.35; cursor:not-allowed; border-bottom-color:rgba(26,29,31,.15); }
+  .chips{ margin-top:calc(6 * var(--u)); font-size:calc(11.5 * var(--u)); color:var(--ink); line-height:1.7; word-break:break-all; }
+  .chips:empty{ display:none; }
+  /* 进度条：空的时候不占地方 */
+  .pbar{
+    width:0; height:calc(2 * var(--u)); margin:calc(8 * var(--u)) auto 0; background:var(--ink);
+    opacity:0; transition:width .18s linear, opacity .2s ease;
+    border-radius:1px;
+  }
+  .pbar.on{ opacity:.72; }
+  .outlog{ margin-top:calc(6 * var(--u)); font-size:calc(11.5 * var(--u)); color:var(--ink-soft); }
+  .outlog:empty{ display:none; }
+  .outlog > div{ white-space:pre-wrap; word-break:break-all; }
+  .outlog .ok{ color:var(--ink); }
+  .outlog .fail{ color:var(--ink); font-weight:600; }
+  .outlog .warn{ color:var(--ink); }
+  .outlog .sys{ color:var(--ink-soft); }
+
+  .targets{
+    width:calc(250 * var(--u)); flex:none;
+    padding:calc(24 * var(--u));
+    display:flex; flex-direction:column; min-height:0;
+  }
+
+  .cap{ font-size:calc(11 * var(--u)); color:var(--ink-soft); letter-spacing:.3px; }
+  .tool-list{ margin-top:calc(12 * var(--u)); }
+  .tool{
+    display:flex; align-items:center; gap:calc(12 * var(--u));
+    height:calc(40 * var(--u)); padding:0 calc(12 * var(--u));
+    margin-bottom:calc(10 * var(--u));
+    font-size:calc(13 * var(--u)); color:var(--ink);
+    cursor:pointer; width:100%;
+    transition:background .16s, color .16s;
+    user-select:none;
+  }
+  .tool svg{ width:calc(20 * var(--u)); height:calc(20 * var(--u)); flex:none; }
+  .tool:hover{ background:rgba(0,0,0,.045); }
+  .tool.active{
+    background:rgba(20,23,27,.78); color:#FFFFFF;
+  }
+  .tool.active svg .s{ stroke:#fff; }
+  .tool.active svg .f{ fill:#fff; }
+  .s{ fill:none; stroke:var(--line); stroke-width:1.15; stroke-linecap:round; stroke-linejoin:round; }
+  .f{ fill:var(--line); }
+
+  /* ── 目标格式：单列竖排，一行一个格式 ── */
+  .target-grid{
+    margin-top:calc(12 * var(--u));
+    display:flex; flex-direction:column; gap:calc(8 * var(--u));
+    overflow-y:auto; overflow-x:hidden;
+    min-height:0;
+  }
+  .target-grid::-webkit-scrollbar{ width:calc(6 * var(--u)); }
+  .target-grid::-webkit-scrollbar-thumb{ background:rgba(26,29,31,.22); border-radius:3px; }
+  .lamp{
+    height:calc(46 * var(--u)); flex:none;
+    border:1px solid var(--line-soft);
+    display:flex; align-items:center;
+    padding:0 calc(14 * var(--u)); font-size:calc(12.5 * var(--u));
+    color:var(--ink);
+    cursor:pointer; position:relative; overflow:hidden;
+    transition:border-color .15s, background .15s;
+    letter-spacing:.2px;
+  }
+  .lamp:hover{ border-color:var(--line); }
+  .lamp.dark{
+    background:rgba(20,23,27,.78); color:#FFFFFF;
+    border-color:rgba(20,23,27,.55);
+  }
+  .lamp .name{ position:relative; z-index:1; }
+
+  /* ── 压缩档位（仅压缩模式显示）：与目标格式格子同宽 ── */
+  .levels{ margin-top:calc(14 * var(--u)); display:none; gap:calc(8 * var(--u)); }
+  .levels.show{ display:flex; }
+  .lvl{
+    flex:1; height:calc(26 * var(--u)); font-size:calc(12 * var(--u)); color:var(--ink-soft);
+    background:transparent; border:none;
+    border-bottom:1px solid transparent;
+    cursor:pointer; transition:color .15s, border-color .15s;
+    padding:0;
+  }
+  .lvl:hover{ color:var(--ink); }
+  .lvl.on{ color:var(--ink); font-weight:600; border-bottom-color:var(--ink); }
+
+  /* ── GIF / 图片参数：同样与格子同宽 ── */
+  .opts{ margin-top:calc(14 * var(--u)); display:none; gap:calc(8 * var(--u)); align-items:center; flex-wrap:wrap; }
+  .opts.show{ display:flex; }
+  .opts label{ font-size:calc(11.5 * var(--u)); color:var(--ink-soft); white-space:nowrap; }
+  .opts input{
+    width:calc(56 * var(--u)); height:calc(24 * var(--u)); font-size:calc(12 * var(--u)); color:var(--ink);
+    background:transparent; border:none;
+    border-bottom:1px solid var(--line-soft);
+    border-radius:0; padding:0 2px; outline:none; text-align:center;
+  }
+  .opts input:focus{ border-bottom-color:var(--ink); }
+
+  /* ── 拖入文件时：整片背景略压暗，不出现框线 ── */
+  body.dragover .viewport{ background:#C9CDD0; }
+  body.dragover .outzone{ opacity:.55; }
+
+  /* ── 未用启动器打开时的提示 ── */
+  .banner{
+    position:fixed; inset:0; z-index:99;
+    background:var(--bg);
+    display:none; place-items:center; text-align:center;
+  }
+  .banner.show{ display:grid; }
+  .banner p{ font-size:calc(15 * var(--u)); color:var(--ink); line-height:2; }
+  .banner b{ font-weight:600; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="dragzone pywebview-drag-region">
+    <span class="appname">FormatBox</span>
+  </div>
+  <!-- 三个按钮用统一尺寸的 SVG 图标：文字符号（— □ ×）字形高度和基线
+     各不相同，一定会大小不一、对不齐；矢量图形才能保证几何一致。
+     三个图形都占 1.5–8.5 这 7 个单位，视觉粗细才会成一套。 -->
+  <button class="wbtn" id="wMin" title="最小化" aria-label="最小化">
+    <svg viewBox="0 0 10 10"><line x1="1.5" y1="5" x2="8.5" y2="5"/></svg>
+  </button>
+  <button class="wbtn" id="wMax" title="最大化" aria-label="最大化">
+    <svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg>
+  </button>
+  <button class="wbtn wclose" id="wClose" title="关闭" aria-label="关闭">
+    <svg viewBox="0 0 10 10"><line x1="1.5" y1="1.5" x2="8.5" y2="8.5"/><line x1="8.5" y1="1.5" x2="1.5" y2="8.5"/></svg>
+  </button>
+</div>
+
+<div class="main">
+  <!-- 左栏：源文件格式 -->
+  <div class="formats">
+    <div class="cap">Format 源文件格式</div>
+    <div class="tool-list">
+      <div class="tool active" data-i="0">
+        <svg viewBox="0 0 24 24"><rect class="s" x="2.8" y="5.5" width="18.4" height="13" rx="1.6"/><path class="s" d="M10.4 9.4 L15.2 12 L10.4 14.6 Z"/></svg>
+        <span>Video 视频</span>
+      </div>
+      <div class="tool" data-i="1">
+        <svg viewBox="0 0 24 24"><path class="s" d="M3 12 L3 12 M6 9 L6 15 M9 5.5 L9 18.5 M12 8 L12 16 M15 5 L15 19 M18 9 L18 15 M21 12 L21 12"/></svg>
+        <span>Audio 音频</span>
+      </div>
+      <div class="tool" data-i="2">
+        <svg viewBox="0 0 24 24"><rect class="s" x="2.8" y="4.5" width="18.4" height="15" rx="1.6"/><circle class="s" cx="8.4" cy="9.4" r="1.7"/><path class="s" d="M3.4 16.4 L8.8 11.2 L12.6 15 L16.2 12 L20.6 16.4"/></svg>
+        <span>Image 图片</span>
+      </div>
+      <div class="tool" data-i="3">
+        <svg viewBox="0 0 24 24"><path class="s" d="M6 3 L14.4 3 L19 7.6 L19 21 L6 21 Z"/><path class="s" d="M14.4 3 L14.4 7.6 L19 7.6"/><path class="s" d="M9 12.4 L16 12.4 M9 16.2 L16 16.2"/></svg>
+        <span>Document 文档</span>
+      </div>
+      <div class="tool" data-i="4">
+        <svg viewBox="0 0 24 24"><path class="s" d="M12 6.6 C10 4.9 7 4.6 4 5.3 L4 18.6 C7 17.9 10 18.2 12 19.9"/><path class="s" d="M12 6.6 C14 4.9 17 4.6 20 5.3 L20 18.6 C17 17.9 14 18.2 12 19.9"/><path class="s" d="M12 6.6 L12 19.9"/></svg>
+        <span>Ebook 电子书</span>
+      </div>
+      <div class="tool" data-i="5">
+        <svg viewBox="0 0 24 24"><rect class="s" x="2.8" y="6" width="18.4" height="12" rx="1.6"/><path class="s" d="M6.2 11 L11 11 M13 11 L17.8 11 M6.2 14.6 L14 14.6"/></svg>
+        <span>Subtitle 字幕</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 中间：立方体 + 方块下方窄输出条 -->
+  <div class="viewport">
+    <div class="floor"></div>
+    <div class="cube-wrap">
+      <svg id="cube" width="330" height="330" viewBox="-165 -165 330 330">
+        <ellipse id="pool" cx="0" cy="97.4" rx="69.3" ry="17.3" fill="url(#sh)"/>
+        <defs>
+          <radialGradient id="sh" cx="50%" cy="50%" r="50%">
+            <stop offset="0%"   stop-color="#5C6166" stop-opacity=".55"/>
+            <stop offset="60%"  stop-color="#5C6166" stop-opacity=".22"/>
+            <stop offset="100%" stop-color="#5C6166" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <path id="face" fill="rgba(255,255,255,.10)" stroke="none"/>
+        <path id="outline" fill="none" stroke="#1A1D1F" stroke-width="3" stroke-linejoin="round"/>
+        <g id="inner" stroke="#A2A8AE" stroke-width="1" fill="none"></g>
+        <path id="handle" stroke="#1A1D1F" stroke-width="4" stroke-linecap="round" fill="none"/>
+      </svg>
+      <div class="readout">
+        <div class="lbl">Source Format</div>
+        <div class="val" id="pick">Video</div>
+      </div>
+    </div>
+
+    <div class="outzone" id="outzone">
+      <div class="row1">
+        <span class="hint" id="ozHint">把文件拖进窗口</span>
+        <a class="link" id="ozPick" onclick="pickFiles()">选择文件</a>
+        <a class="link" id="ozMode" onclick="toggleMode()" style="display:none">模式：转换</a>
+        <a class="link" id="ozStart" onclick="startJob()" style="display:none">开始转换</a>
+      </div>
+      <div class="pbar" id="pbar"></div>
+      <div class="chips" id="chips"></div>
+      <div class="outlog" id="outlog"></div>
+    </div>
+  </div>
+
+  <!-- 右栏：目标格式 + 压缩档位 + 参数 -->
+  <div class="targets">
+    <div class="cap">Target Format 目标格式</div>
+    <div class="target-grid" id="tgrid"></div>
+
+    <div class="levels" id="levels">
+      <button class="lvl" data-l="light">轻压</button>
+      <button class="lvl on" data-l="normal">标准</button>
+      <button class="lvl" data-l="strong">强力</button>
+    </div>
+
+    <div class="opts" id="gifOpts">
+      <label>宽</label><input id="gifW" type="number" value="480" min="120" max="1280">
+      <label>帧率</label><input id="gifF" type="number" value="12" min="4" max="30">
+    </div>
+    <div class="opts" id="imgOpts">
+      <label>最长边</label><input id="imgN" type="number" value="0" min="0">
+    </div>
+  </div>
+</div>
+
+<div class="banner" id="banner">
+  <p>这个页面要用 <b>FormatBox 启动器</b> 打开才能干活。<br>
+  双击 <b>Launch FormatBox.bat</b>（在转换器文件夹里）即可。<br>
+  直接用浏览器打开只能看界面，不能转换。</p>
+</div>
+
+<script>
+(function () {
+  const CATS = [
+    { name: 'Video',    angle:  45, targets: ['MP4', 'MKV', 'WEBM', 'GIF'] },
+    { name: 'Audio',    angle:  63, targets: ['MP3', 'M4A', 'FLAC', 'WAV'] },
+    { name: 'Image',    angle: 117, targets: ['JPG', 'PNG', 'WEBP', 'BMP'] },
+    { name: 'Document', angle: 155, targets: ['PDF', 'DOCX', 'TXT', 'HTML'] },
+    { name: 'Ebook',    angle: 219, targets: ['EPUB', 'MOBI', 'AZW3', 'TXT'] },
+    { name: 'Subtitle', angle: 249, targets: ['SRT', 'VTT'] },
+  ];
+
+  // ── 状态 ──
+  let picked  = [];        // 已选文件路径
+  let target  = 'MP4';     // 当前目标格式
+  let mode    = 'convert'; // 'convert' | 'shrink'
+  let shrinkLevel = 'normal';
+  let busy    = false;
+
+  const $ = id => document.getElementById(id);
+  const outlog = $('outlog'), chipsEl = $('chips');
+  const ozHint = $('ozHint'), ozPick = $('ozPick'),
+        ozMode = $('ozMode'), ozStart = $('ozStart');
+
+  // ── 输出条 ──
+  function renderChips() {
+    chipsEl.textContent = picked.map(p => p.split(/[\\/]/).pop()).join(' · ');
+    refreshLinks();
+  }
+
+  function refreshLinks() {
+    ozHint.style.display   = picked.length ? 'none' : '';
+    ozPick.style.display   = picked.length || busy ? 'none' : '';
+    ozMode.style.display   = picked.length ? '' : 'none';
+    ozStart.style.display  = picked.length ? '' : 'none';
+    if (picked.length) {
+      ozMode.textContent = mode === 'convert' ? '模式：转换' : '模式：压缩';
+      ozStart.textContent = mode === 'convert' ? '开始转换' : '开始压缩';
+      ozStart.disabled = busy;
+    }
+  }
+
+  function appendLog(text, cls) {
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = text;
+    outlog.appendChild(d);
+    while (outlog.children.length > 6) outlog.removeChild(outlog.firstChild);
+  }
+
+  // 进度条：宽度按百分比，0 时淡出
+  function setBar(pct) {
+    const bar = $('pbar');
+    if (!bar) return;
+    const v = Math.max(0, Math.min(100, pct || 0));
+    bar.style.width = v + '%';
+    bar.classList.toggle('on', v > 0);
+  }
+
+  // ── 轮询 Python 事件队列：只在任务运行期间轮询，空闲时完全停止 ──
+  // 每次轮询都是一次跨线程 IPC，常开会让界面持续卡顿，所以按需启停。
+  let seen = -1, polling = false, pollTimer = null;
+  let curTask = -1;          // 当前任务编号，由 Python 返回；poll 只取这个任务的事件
+
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(poll, 200);
+  }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  async function poll() {
+    if (typeof pywebview === 'undefined' || polling) return;  // 防重入，避免调用堆叠
+    polling = true;
+    try {
+      const evts = await pywebview.api.poll(curTask, seen);
+      for (const e of evts) {
+        seen = e.id;
+        if (e.type === 'log') appendLog(e.text, e.cls);
+        else if (e.type === 'progress') {
+          setBar(e.value);
+        }
+        else if (e.type === 'done') {
+          busy = false;
+          setBar(0);
+          appendLog(`结束：成功 ${e.ok}，失败 ${e.fail}，跳过 ${e.skip}`,
+            e.fail ? 'fail' : 'ok');
+          refreshLinks();
+          stopPolling();   // 任务结束，停止轮询
+        }
+      }
+    } catch (err) { /* 轮询失败不打断界面 */ }
+    finally { polling = false; }
+  }
+
+  // ── 拖拽选文件 ──
+  let dragDepth = 0;
+  document.addEventListener('dragenter', e => {
+    e.preventDefault();
+    dragDepth++;
+    document.body.classList.add('dragover');
+  });
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('dragleave', e => {
+    e.preventDefault();
+    if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragover'); }
+  });
+  document.addEventListener('drop', async e => {
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dragover');
+    if (typeof pywebview === 'undefined') return;
+    // 真实路径只能由 Python 侧拿到（网页的 File 对象没有路径）。
+    // Python 在 body 的 drop 监听里收集，这里等它落盘后取走。
+    let paths = [];
+    for (let i = 0; i < 6 && !paths.length; i++) {
+      await new Promise(r => setTimeout(r, 80));
+      try { paths = await pywebview.api.take_dropped(); } catch (_) { paths = []; }
+    }
+    if (!paths.length) {
+      appendLog('没有拿到文件路径，请点「选择文件」', 'warn');
+      return;
+    }
+    picked = picked.concat(paths);
+    renderChips();
+    appendLog(`已拖入 ${paths.length} 个文件`, 'sys');
+  });
+
+  // ── 整体缩放：所有尺寸都由 --s 驱动，窗口一变全界面同步放大缩小 ──
+  // 基准是 1104×721（设计时量出来的客户区尺寸）。用真实字号而不是
+  // transform:scale，文字不会被位图拉伸发虚。
+  const BASE_W = 1104, BASE_H = 721;
+  let SCALE = 1;
+  function computeScale() {
+    const s = Math.min(window.innerWidth / BASE_W, window.innerHeight / BASE_H);
+    return Math.max(0.68, Math.min(1.65, s));
+  }
+
+  // ── 立方体（与 3D 面板同一套投影）──
+  // 关键：viewBox 的尺寸与 CSS 尺寸完全相同，1 个绘图单位 = 1 个屏幕像素。
+  // 之前 viewBox 是 400 而显示宽 330（缩放 0.825），1.9 的描边被插值成
+  // 1.57px 铺在三个像素上，看起来就是糊的。1:1 之后整数描边才是干净的两格。
+  let SIZE = 330;
+  let S = 155;
+  const ELEV = 35.264 * Math.PI / 180;
+  const COSA = Math.cos(ELEV), SINA = Math.sin(ELEV);
+  let theta = CATS[0].angle * Math.PI / 180;
+
+  const cubeSvg = document.getElementById('cube');
+  const outline = document.getElementById('outline');
+  const inner   = document.getElementById('inner');
+  const face    = document.getElementById('face');
+  const handle  = document.getElementById('handle');
+  const pool    = document.getElementById('pool');
+  const pickEl  = document.getElementById('pick');
+  const tgrid   = document.getElementById('tgrid');
+
+  function layoutCube() {
+    SIZE = Math.round(330 * SCALE);
+    S = SIZE * (155 / 400);            // 保持原来的投影比例
+    cubeSvg.setAttribute('width', SIZE);
+    cubeSvg.setAttribute('height', SIZE);
+    cubeSvg.setAttribute('viewBox', `${-SIZE / 2} ${-SIZE / 2} ${SIZE} ${SIZE}`);
+    // 描边也跟着缩放，否则放大后线相对立方体会变细。
+    // 取整保证线条落在整像素上：半像素的描边会被抗锯齿摊成"灰—黑—灰"，
+    // 那正是之前看起来发糊的原因。2px 与 3px 实测对比，3px 是纯黑实心。
+    const ow = Math.max(2, Math.round(3 * SCALE));
+    outline.setAttribute('stroke-width', ow);
+    handle.setAttribute('stroke-width', Math.max(3, Math.round(4 * SCALE)));
+    inner.setAttribute('stroke-width', Math.max(1, Math.round(SCALE)));
+    draw();
+  }
+
+  const V = [];
+  for (const x of [-.5, .5])
+    for (const y of [-.5, .5])
+      for (const z of [-.5, .5])
+        V.push({ x, y, z });
+
+  function project(p) {
+    const xr = p.x * Math.cos(theta) - p.z * Math.sin(theta);
+    const zr = p.x * Math.sin(theta) + p.z * Math.cos(theta);
+    return { X: xr * S, Y: (-p.y * COSA + zr * SINA) * S };
+  }
+
+  function convexHull(points) {
+    const p = points.slice().sort((a, b) => a.X - b.X || a.Y - b.Y);
+    const cross = (o, a, b) =>
+      (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+    const lower = [];
+    for (const q of p) {
+      while (lower.length >= 2 &&
+             cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0)
+        lower.pop();
+      lower.push(q);
+    }
+    const upper = [];
+    for (let i = p.length - 1; i >= 0; i--) {
+      const q = p[i];
+      while (upper.length >= 2 &&
+             cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0)
+        upper.pop();
+      upper.push(q);
+    }
+    lower.pop(); upper.pop();
+    return lower.concat(upper);
+  }
+
+  function draw() {
+    const P = V.map(project);
+    const hull = convexHull(P.map((p, i) => ({ ...p, i })));
+    outline.setAttribute('d',
+      'M' + hull.map(p => `${p.X.toFixed(2)},${p.Y.toFixed(2)}`).join(' L') + ' Z');
+
+    let near = 0, best = Infinity;
+    P.forEach((p, i) => {
+      const d = p.X * p.X + p.Y * p.Y;
+      if (d < best) { best = d; near = i; }
+    });
+    const nb = [];
+    V.forEach((v, i) => {
+      if (i === near) return;
+      const diff = Math.abs(v.x - V[near].x) + Math.abs(v.y - V[near].y)
+                 + Math.abs(v.z - V[near].z);
+      if (Math.abs(diff - 1) < 1e-6) nb.push(i);
+    });
+    inner.innerHTML = nb.map(i =>
+      `<line x1="${P[near].X}" y1="${P[near].Y}" x2="${P[i].X}" y2="${P[i].Y}"/>`).join('');
+
+    const top = [[-.5,.5,-.5],[.5,.5,-.5],[.5,.5,.5],[-.5,.5,.5]]
+      .map(c => project({ x: c[0], y: c[1], z: c[2] }));
+    face.setAttribute('d',
+      'M' + top.map(p => `${p.X.toFixed(2)},${p.Y.toFixed(2)}`).join(' L') + ' Z');
+
+    // 地面影子与黑色圆条：按 SIZE/400 等比缩放，和立方体一起放大缩小
+    const k = SIZE / 400;
+    const cx = 0, cy = 128 * k, rx = 162 * k, ry = 30 * k;
+    pool.setAttribute('cx', cx); pool.setAttribute('cy', 118 * k);
+    pool.setAttribute('rx', 84 * k); pool.setAttribute('ry', 21 * k);
+    const a1 = Math.PI * 0.34, a2 = Math.PI * 0.66;
+    const p1 = { X: cx + rx * Math.cos(a1), Y: cy + ry * Math.sin(a1) };
+    const p2 = { X: cx + rx * Math.cos(a2), Y: cy + ry * Math.sin(a2) };
+    handle.setAttribute('d',
+      `M${p1.X.toFixed(1)},${p1.Y.toFixed(1)} ` +
+      `A${rx},${ry} 0 0 1 ${p2.X.toFixed(1)},${p2.Y.toFixed(1)}`);
+  }
+
+  function nearestAngle(from, to) {
+    const TAU = Math.PI * 2;
+    let d = ((to - from) % TAU + TAU) % TAU;
+    if (d > Math.PI) d -= TAU;
+    return from + d;
+  }
+  let animId = 0;
+  function spinTo(deg) {
+    if (animId) cancelAnimationFrame(animId);
+    const from = theta;
+    const to = nearestAngle(theta, deg * Math.PI / 180);
+    const t0 = performance.now(), dur = 620;
+    function step(now) {
+      const t = Math.min(1, (now - t0) / dur);
+      const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      theta = from + (to - from) * e;
+      draw();
+      if (t < 1) animId = requestAnimationFrame(step);
+      else { theta = to; draw(); animId = 0; }
+    }
+    animId = requestAnimationFrame(step);
+  }
+
+  // ── 右栏目标格式 ──
+  function renderTargets(list) {
+    tgrid.innerHTML = list.map(f =>
+      `<div class="lamp${f === target ? ' dark' : ''}" data-f="${f}">
+         <span class="name">${f}</span>
+       </div>`).join('');
+    [...tgrid.children].forEach(el => {
+      el.addEventListener('click', () => {
+        target = el.dataset.f;
+        [...tgrid.children].forEach(o => o.classList.remove('dark'));
+        el.classList.add('dark');
+        updateOpts();
+      });
+    });
+  }
+
+  function updateOpts() {
+    $('gifOpts').classList.toggle('show', mode === 'convert' && target === 'GIF');
+    $('imgOpts').classList.toggle('show', mode === 'convert' && ['JPG','PNG','WEBP','BMP'].includes(target));
+    $('levels').classList.toggle('show', mode === 'shrink');
+  }
+
+  // ── 左栏类别 ──
+  const tools = [...document.querySelectorAll('.tool')];
+  function select(i) {
+    tools.forEach(t => t.classList.toggle('active', +t.dataset.i === i));
+    const cat = CATS[i];
+    pickEl.textContent = cat.name;
+    if (!cat.targets.includes(target)) target = cat.targets[0];
+    renderTargets(cat.targets);
+    updateOpts();
+    spinTo(cat.angle);
+  }
+  tools.forEach(t => t.addEventListener('click', () => select(+t.dataset.i)));
+
+  // ── 动作入口（输出条里的三个小链接）──
+  function pickFiles() {
+    if (typeof pywebview === 'undefined') return;
+    pywebview.api.pick_files().then(paths => {
+      if (paths && paths.length) {
+        picked = picked.concat(paths);
+        renderChips();
+        appendLog(`已选择 ${paths.length} 个文件`, 'sys');
+      }
+    });
+  }
+
+  function toggleMode() {
+    mode = mode === 'convert' ? 'shrink' : 'convert';
+    updateOpts();
+    refreshLinks();
+  }
+
+  function startJob() {
+    if (busy || !picked.length) return;
+    busy = true;
+    seen = -1;                 // 新任务的事件从 0 开始，旧的回执不再要
+    refreshLinks();
+    setBar(0);
+    // 先拿到任务编号再开始轮询：拿到之前的事件会留在队列里，不会丢
+    const submit = (p) => p.then(t => { curTask = t; startPolling(); });
+    if (mode === 'shrink') {
+      appendLog('开始压缩……输出到源文件所在文件夹', 'sys');
+      submit(pywebview.api.shrink(picked, shrinkLevel));
+    } else {
+      appendLog(`开始转换：${picked.length} 个文件 → ${target}（输出到源文件所在文件夹）`, 'sys');
+      submit(pywebview.api.convert(picked, target, {
+        size: Number($('imgN').value) || 0,
+        width: Number($('gifW').value) || 480,
+        fps: Number($('gifF').value) || 12,
+      }));
+    }
+  }
+
+  document.querySelectorAll('.lvl').forEach(b => b.addEventListener('click', () => {
+    shrinkLevel = b.dataset.l;
+    document.querySelectorAll('.lvl').forEach(o => o.classList.toggle('on', o === b));
+  }));
+
+  // ── 立方体拖动 ──
+  const svg = document.getElementById('cube');
+  let dragging = false, lastX = 0;
+  svg.addEventListener('pointerdown', e => {
+    dragging = true; lastX = e.clientX;
+    if (animId) { cancelAnimationFrame(animId); animId = 0; }
+    svg.setPointerCapture?.(e.pointerId);
+  });
+  window.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    theta += (e.clientX - lastX) * 0.008;
+    lastX = e.clientX; draw();
+  });
+  window.addEventListener('pointerup', () => { dragging = false; });
+
+  // ── 自定义窗口按钮（最小化 / 最大化 / 关闭）──
+  $('wMin').addEventListener('click', () => pywebview.api.minimize());
+  $('wMax').addEventListener('click', () => pywebview.api.toggle_maximize());
+  $('wClose').addEventListener('click', () => pywebview.api.quit());
+
+  // ── 启动 ──
+  function applyScale() {
+    const s = computeScale();
+    SCALE = s;
+    document.documentElement.style.setProperty('--s', s.toFixed(4));
+    layoutCube();
+  }
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    // 拖动窗口边缘时 resize 触发极密，防抖到稳定后再重算，避免抖动
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(applyScale, 90);
+  });
+
+  renderTargets(CATS[0].targets);
+  applyScale();
+
+  document.addEventListener('pywebviewready', async () => {
+    appendLog('FormatBox 已就绪（全程本机转换，文件不上传）', 'sys');
+    const deps = await pywebview.api.check_deps();
+    const miss = [];
+    if (!deps.ffmpeg) miss.push('FFmpeg（视频/音频/图片/GIF 都用它）');
+    if (!deps.libreoffice) miss.push('LibreOffice（文档转换）');
+    if (!deps.calibre) miss.push('Calibre（电子书转换）');
+    if (miss.length) appendLog('注意：没装 ' + miss.join('、') + '，对应模块用不了', 'warn');
+    else appendLog('依赖检查：FFmpeg / LibreOffice / Calibre 都找到了', 'sys');
+  });
+
+  // inline onclick 需要全局可见（onclick 在全局作用域找函数）
+  window.pickFiles = pickFiles;
+  window.toggleMode = toggleMode;
+  window.startJob = startJob;
+
+  // 给自动化测试留的钩子（正常使用不受影响）
+  window.__fbTest = {
+    pick: arr => { picked = arr; renderChips(); },
+    start: startJob,
+    isPolling: () => pollTimer !== null,
+  };
+
+  setTimeout(() => {
+    if (typeof pywebview === 'undefined') {
+      $('banner').classList.add('show');
+      ['wMin', 'wMax', 'wClose'].forEach(id => $(id).disabled = true);
+    }
+  }, 2500);
+})();
+</script>
+</body>
+</html>

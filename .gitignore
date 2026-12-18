@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# PyInstaller
+build/
+dist/
+*.manifest
+*.spec
+
+# 自检报告（程序写到 %TEMP%，但万一被复制回来）
+自检结果.txt
+smoke结果.txt
+FormatBox-自检结果.txt
+FormatBox-smoke结果.txt
+
+# 转换产物与临时文件
+*.mp4
+*.mkv
+*.webm
+*.mp3
+*.m4a
+*.flac
+*.wav
+*.gif
+*.pdf
+*.epub
+*.mobi
+*.azw3
+*.vtt
+*.srt
+测试产物*
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store
